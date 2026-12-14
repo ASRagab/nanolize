@@ -23,6 +23,8 @@ Agents write more of our code every day, and codebases bloat. Bloat is cognitive
 
 🎬 Watch the *nanolize* video on **[YouTube](https://youtu.be/xcmsp6PqqwI)**.
 
+🎓 Watch the *nanolize* tutorial video on **[YouTube](https://www.youtube.com/watch?v=M8on5zC0rvE)**.
+
 ## Quick Start
 
 ### Installation
