@@ -34,7 +34,7 @@ from . import runtime_guard
 from .records import MAX_COMPARISON_BYTES, MAX_RECORD_BYTES, digest as _digest, read_json, write_json
 from .repair_policy import (CANDIDATE_NOT_BUILT, PREPARATION_LIMIT, TREE_DEPENDENT, differs_with_tree_alone,
                             tree_dependent_streams, unstable_checks)
-from .repository import blocking, collect_snapshot, is_private_state, is_skipped_dir
+from .repository import blocking, collect_snapshot, is_private_state, is_skipped_dir, node_packages, setup_test
 
 SCHEMA_VERSION = 1
 MAX_OUTPUT_BYTES = 256 * 1024
@@ -1273,6 +1273,8 @@ def runner_section_spans(name: str, lines: list[str]) -> list[tuple[int, int]]:
     """
     spans, start = [], None
     for index, line in enumerate(lines):
+        if index == 0:
+            line = line.removeprefix("\ufeff")
         if not line.startswith("["):
             continue
         if start is not None:
@@ -1319,7 +1321,7 @@ def test_runner_settings(name: str, data: bytes, declared=()) -> dict | None:
             return {"unparsed_sha256": digest}
         settings = {key: document[key] for key in owned if key in document}
     else:
-        lines, sections = text.splitlines(), []
+        lines, sections = text.removeprefix("\ufeff").splitlines(), []
         for start, end in runner_section_spans(name, lines):
             section = [line.rstrip() for line in lines[start:end]]
             while section and not section[-1]:
@@ -1445,8 +1447,8 @@ UNVERIFIED_REASONS = {
         "Checks ran with a different effective PYTHONHASHSEED than their baseline results; "
         "set and ordering behavior may differ, so they were not compared."),
     "case_report_missing": (
-        "Checks whose baseline reported JUnit test cases wrote no readable report; "
-        "their cases were not compared."),
+        "Checks whose baseline reported JUnit test cases wrote no readable report, or whose baseline run "
+        "printed how many tests it ran and this run printed no such number; their cases were not compared."),
     "dependencies_lent_differently": (
         "Checks were lent their install in two ways: on one machine it was mounted at its place in the tree, "
         "on the other it was copied into the tree (the original's run or this one; each check's result says "
@@ -1595,6 +1597,12 @@ def compare_result(
         return "regressed", None
     if isinstance(expected, dict) and not isinstance(cases, dict):
         return "unverified", "case_report_missing"  # a conclusive regression above still counts
+    if (type(ran[0]) is int and ran[0] > 0 and type(ran[1]) is not int and not isinstance(cases, dict)
+            and not current.get("output_truncated")):
+        # Without case reports: the original's runner said how many tests it ran, and this run exited as the
+        # original did without saying it (it left before its runner ran them). Nothing shows that the
+        # original's tests ran. Output that was cut holds no number either way (_tests_ran): not held to this.
+        return "unverified", "case_report_missing"
     return "passed", None
 
 
@@ -1895,6 +1903,10 @@ def _in_copies(root: Path, checks: list[dict], workers: int, *, each=None, watch
     that ran it (_run_checks_here counts the batch's progress with it)."""
     import queue
     from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+    from .repository import git_worktree
+    # A package-only copy would lose the workspace files and Git view of its managed checkout.
+    if git_worktree(root) != Path(root).resolve():
+        return {}
     stop, trees, ready, listed = threading.Event(), queue.SimpleQueue(), [None], {}
     held, places = {}, {} if places is None else places  # copy -> what watch measured there at the start;
     #                                                       check name -> the copy it ran in
@@ -1948,8 +1960,11 @@ def _in_copies(root: Path, checks: list[dict], workers: int, *, each=None, watch
         try:
             made = [tree for tree in pool.map(copy, range(wanted)) if tree is not None]
             from . import failure_digest
+            # Asked of the tree and not of a copy: no repository lists a copy, and it holds what stood at the
+            # tree's .git entry, which a check that ran in the tree could have written.
+            tracked = failure_digest.tracked(root) if made else None
             for tree in made:
-                listed[str(tree)] = failure_digest.tracked(tree)
+                listed[str(tree)] = tracked
                 trees.put(tree)
             if not made:
                 return {}
@@ -5293,12 +5308,26 @@ def verify_repository(
         for name in dependency_paths
         if old["files"].get(name, {}).get("sha256") != before["files"].get(name, {}).get("sha256")
     ]
-    if modified_tests:
+    # A test the candidate adds is its own and may stay. A conftest.py it adds is read by pytest for every
+    # original test below it, and a setup or mock file it adds at or below a Node package (__mocks__/*,
+    # vitest.setup.*, jest.setup.*, ...: repository.setup_test) may be loaded by that package's test run: either
+    # can skip or replace the original tests, and a check judged by its exit code then passes. Outside a
+    # Node package such a name means nothing, and the file is an added test like any other.
+    packages = node_packages(before["files"])
+    added_test_hooks = [
+        name
+        for name, entry in before["files"].items()
+        if entry.get("kind") == "test"
+        and (PurePosixPath(name).name == "conftest.py" or setup_test(name, packages))
+        and name not in old["files"]
+    ]
+    if modified_tests or added_test_hooks:
         issues.append(
             _issue(
                 "original_tests_changed",
-                "Original tests or their inputs were modified or removed.",
-                sorted(modified_tests),
+                "Original tests or their inputs were modified or removed, or a test setup/mock file "
+                "(such as conftest.py or __mocks__/*) that the runner loads for them was added.",
+                sorted(modified_tests + added_test_hooks),
             )
         )
     if modified_dependencies:

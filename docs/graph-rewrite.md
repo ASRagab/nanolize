@@ -430,19 +430,37 @@ the trees that code runs in, nanolize therefore does not let Git find the
 repository (`repository.run_git`). It finds it from the other side: a
 repository lists its worktrees, and the entry that names the tree is the
 tree's Git directory, which every command is given outright (`--git-dir`,
-`--work-tree`); what the tree says of itself is not read. The repositories
-asked are ones the tree's code cannot write: the checkout the job was started
-on, which the job's record names (the job's worktree, the sealed original, a
-repair's trees), and a repository nanolize keeps beside a tree it made
-(`<tree>.git`: a tree tests are designed in is a worktree of one). Three
-places hold a repository inside a tree that such code writes, and there
-nanolize runs no Git once the code has run: the build copy of an installation
-check (its `HEAD` is read as a file before and after the steps), a plain
-export a knockout runs in (what it tracks is read when nanolize commits it),
-and the author's workspace (its repository is read as the files it is made
-of; one that cannot be read that way, packed objects included, is made anew
-and the call rejected like one that committed). The owner's own checkout is
-run as before: only the original's code ever runs there.
+`--work-tree`); what the tree says of itself is not what Git is given. The
+repositories asked are ones the tree's code cannot write: the checkout the
+job was started on, which the job's record names (the job's worktree, the
+sealed original, a repair's trees), and a repository nanolize keeps beside a
+tree it made (`<tree>.git`: a tree tests are designed in is a worktree of
+one). A project that is a directory of a larger repository is a directory of
+such a worktree: the one asked about is then the outermost directory above it
+that has a name nanolize gives a worktree and is one nanolize made, since
+whatever lies inside that one is its code's to write. A checkout's own files
+can hold a repository too, since a clone brings whatever was committed; what
+no commit can hold is a `.git` entry. So a repository beside a tree that lies
+inside a checkout is asked only where the tree's `.git` entry names it, and
+where Git is left to find the repository, no directory that is a repository
+itself may come before the first `.git` entry on the way up; where either
+fails, nanolize runs no Git in the tree. A tree that Git is told to copy from
+(a clone, a fetch) is named to it by the Git directory a repository that is
+asked gives for it, or by itself where it has a `.git` entry; one with
+neither is not handed to Git. Three places hold a repository inside a tree
+that such code writes, and there nanolize runs no Git once the code has run:
+the build copy of an installation check (its `HEAD` is read as a file before
+and after the steps), a plain export a knockout runs in (what it tracks is
+read when nanolize commits it), and the author's workspace (its repository is
+read as the files it is made of; one that cannot be read that way, packed
+objects included, is made anew and the call rejected like one that
+committed). A private copy of a tree, in which checks run beside each other,
+is made with whatever stands at the tree's `.git` entry and is listed by no
+repository: what it tracks is asked of the tree. For that one question
+(`failure_digest.tracked`) Git is allowed no transport, so the program that a
+repository calling itself a partial clone names to fetch with is not started.
+The owner's own checkout is run as before: only the original's code ever runs
+there.
 
 **What those commands leave to the repository's owner.** A job's worktrees
 are worktrees of the checkout it was started on, and what it commits lies in
@@ -554,6 +572,9 @@ success. With case reports a case of the original that is gone is a
 regression (`baseline_cases_not_executed`). A runner without case reports is
 held to the number of tests it says it ran (unittest's `Ran 935 tests`,
 recorded as `tests_ran`): fewer on the candidate is the same regression. A
+candidate's run that exits as the original's did and prints no such number
+at all, in output that was not cut, shows nothing of the original's tests:
+the check is unverified (`case_report_missing`). A
 doctest also keeps its name when its docstring is rewritten to assert
 something else, so the examples themselves are pinned
 (`nanolize/docstring_examples.py`): the baseline records a digest of the
@@ -3789,7 +3810,12 @@ When such a job delivers, it replays those tests once on the delivered code
 check runs as one process with a time limit of its own (600 seconds unless the
 owner says otherwise), started as its check is started and confined as any
 check, first on a copy of the original and then on a copy of the delivered
-code, one file after another. The files run where the job's checks run. The
+code, one file after another. A pytest run of a file is given `--maxfail=0`
+as its last option, so no limit of failures of the command or of the
+project's settings (`-x`, `--maxfail`) ends it: every test the command
+selects in the file runs on both sides and is judged by its own outcome. What
+else ends a run early (`--stepwise`, a conftest that sets the limit itself)
+still does. The files run where the job's checks run. The
 copies are made in the temporary directory or, in a job whose checks run on a
 compute node, in the job's directory (`original-replay-trees`), which the node
 sees; they go when the replay ends. Both copies get the original's version of the

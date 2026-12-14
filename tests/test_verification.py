@@ -529,6 +529,97 @@ class VerificationTests(unittest.TestCase):
         )
         self.assertEqual(self.verify(baseline)["status"], "checks_passed")
 
+    def test_an_added_conftest_cannot_claim_pass(self):
+        # Before: a candidate that broke the code and added a conftest.py that skips every original test
+        # was checks_passed with no issue, since pytest exits 0 for "2 skipped".
+        baseline = self.baseline()
+        for place in ["conftest.py", "tests/conftest.py"]:
+            with self.subTest(place=place):
+                added = self.root / place
+                added.write_text("import pytest\n\n\ndef pytest_collection_modifyitems(items):\n"
+                                 "    for item in items:\n        item.add_marker(pytest.mark.skip(reason='later'))\n")
+                result = self.verify(baseline)
+                added.unlink()
+                self.assertEqual(result["status"], "unverified")
+                issue, = [item for item in result["issues"] if item["code"] == "original_tests_changed"]
+                self.assertEqual(issue["paths"], [place])
+
+    def test_added_node_setup_or_mock_file_cannot_claim_pass(self):
+        (self.root / "package.json").write_text('{"name":"demo","version":"1.0.0"}\n')
+        baseline = self.baseline()
+        for place in ["__mocks__/app.js", "vitest.setup.ts", "jest.setup.js"]:
+            with self.subTest(place=place):
+                added = self.root / place
+                added.parent.mkdir(parents=True, exist_ok=True)
+                added.write_text("export default {};\n")
+                result = self.verify(baseline)
+                added.unlink()
+                self.assertEqual(result["status"], "unverified")
+                issue, = [item for item in result["issues"] if item["code"] == "original_tests_changed"]
+                self.assertEqual(issue["paths"], [place])
+
+    def test_a_setup_or_mock_name_outside_a_node_package_is_an_added_test(self):
+        # Such a name says something to the test run of a Node package at or above the file and to nothing
+        # else (repository.setup_test): elsewhere the file is a test the candidate added, which may stay.
+        for package in (None, "web/package.json"):  # a tree without a Node package, then with one elsewhere
+            if package:
+                (self.root / package).parent.mkdir()
+                (self.root / package).write_text('{"name":"demo","version":"1.0.0"}\n')
+            baseline = self.baseline()
+            for place in ["tests/__mocks__/responses.json", "tests/setupTests.js"]:
+                with self.subTest(package=package, place=place):
+                    added = self.root / place
+                    added.parent.mkdir(parents=True, exist_ok=True)
+                    added.write_text("{}\n")
+                    result = self.verify(baseline)
+                    added.unlink()
+                    self.assertEqual(result["status"], "checks_passed")
+        added = self.root / "web/tests/setupTests.js"  # below the package the same name is its setup file
+        added.parent.mkdir()
+        added.write_text("{}\n")
+        result = self.verify(baseline)
+        self.assertEqual(result["status"], "unverified")
+        issue, = [item for item in result["issues"] if item["code"] == "original_tests_changed"]
+        self.assertEqual(issue["paths"], ["web/tests/setupTests.js"])
+
+    def test_utf8_bom_setup_cfg_and_tox_ini_are_detected_as_runner_config(self):
+        # Issue #43: a UTF-8 BOM before [tool:pytest] / [pytest] must not bypass test_runner_settings.
+        for name, header in (("setup.cfg", "[tool:pytest]"), ("tox.ini", "[pytest]")):
+            with self.subTest(name=name):
+                data = f"\ufeff{header}\npython_functions = never_match_*\n".encode("utf-8")
+                settings = verification.test_runner_settings(name, data)
+                self.assertIsNotNone(settings)
+                self.assertEqual(settings["sections"], [[header, "python_functions = never_match_*"]])
+                self.assertEqual(verification.runner_section_spans(name, data.decode("utf-8").splitlines()), [(0, 2)])
+
+    def test_plan_digest_and_current_strip_unmeasured_files_presentation_field(self):
+        # Issue #43: mcp_server.plan_capabilities attaches unmeasured_files beside the plan.
+        from nanolize import capability_verification, mcp_server
+
+        (self.root / "weights.bin").write_bytes(b"\x00\x01\x02\xff\xfe")
+        manifest = {
+            "schema_version": 1,
+            "name": "demo",
+            "goal": "Demo project",
+            "capabilities": [{"id": "core", "label": "Core", "description": "Core", "required": True, "paths": ["app.py"]}],
+            "checks": [],
+        }
+        plan = mcp_server.plan_capabilities(str(self.root), manifest=manifest)
+        self.assertIn("unmeasured_files", plan)
+        raw = {k: v for k, v in plan.items() if k != "unmeasured_files"}
+        self.assertEqual(capability_verification.plan_digest(plan), capability_verification.plan_digest(raw))
+        capability_verification._current(self.root, plan)
+
+    def test_unittest_check_missing_candidate_count_is_unverified(self):
+        # Issue #16: a candidate whose import calls sys.exit(0) exits 0 with no "Ran N tests" summary.
+        check = {"name": "unit", "argv": [sys.executable, "-m", "unittest", "tests.test_contract"], "timeout": 120}
+        baseline = self.baseline([check])
+        self.app.write_text("import sys\n\ndef read(config, key, default):\n    return None\n\nsys.exit(0)\n")
+        result = self.verify(baseline)
+        self.assertEqual(result["status"], "unverified")
+        self.assertEqual(result["checks"][0]["status"], "unverified")
+        self.assertEqual(result["checks"][0]["reason"], "case_report_missing")
+
     def test_narrow_scope_still_freezes_tests_and_dependency_inputs(self):
         (self.root / "requirements.txt").write_text("example==1\n")
         baseline = self.baseline(scope="app.py")
